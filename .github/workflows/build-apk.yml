@@ -38,6 +38,71 @@ jobs:
           sed -i 's/name="accessibility_description"/name="airtouch_accessibility_description"/' build-project/app/src/main/res/values/strings.xml
           sed -i 's/@string\/accessibility_description/@string\/airtouch_accessibility_description/' build-project/app/src/main/res/xml/accessibility_service_config.xml
           sed -i "s/user's hand gestures/hand gestures/" build-project/app/src/main/res/values/strings.xml
+          sed -i '/import androidx.camera.core.toBitmap/d' build-project/app/src/main/java/com/airtouch/mobile/HandTrackingService.kt
+          sed -i '/import androidx.camera.core.toBitmap/d' build-project/app/src/main/java/com/airtouch/mobile/MainActivity.kt
+          sed -i 's/proxy.toBitmap()/proxy.toBitmapCompat()/g' build-project/app/src/main/java/com/airtouch/mobile/HandTrackingService.kt
+          sed -i 's/proxy.toBitmap()/proxy.toBitmapCompat()/g' build-project/app/src/main/java/com/airtouch/mobile/MainActivity.kt
+          cat > build-project/app/src/main/java/com/airtouch/mobile/ImageProxyBitmap.kt <<'KOTLIN'
+          package com.airtouch.mobile
+
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.ImageFormat
+          import android.graphics.Rect
+          import android.graphics.YuvImage
+          import androidx.camera.core.ImageProxy
+          import java.io.ByteArrayOutputStream
+
+          /**
+           * Converts CameraX YUV_420_888 frames to a Bitmap without relying on
+           * ImageProxy.toBitmap(), which is not present in every CameraX artifact.
+           */
+          fun ImageProxy.toBitmapCompat(): Bitmap {
+              require(format == ImageFormat.YUV_420_888) { "Expected YUV_420_888 camera frame" }
+              val frameWidth = width
+              val frameHeight = height
+              val yPlane = planes[0]
+              val uPlane = planes[1]
+              val vPlane = planes[2]
+              val yBuffer = yPlane.buffer.duplicate()
+              val uBuffer = uPlane.buffer.duplicate()
+              val vBuffer = vPlane.buffer.duplicate()
+              yBuffer.rewind()
+              uBuffer.rewind()
+              vBuffer.rewind()
+
+              val nv21 = ByteArray(frameWidth * frameHeight * 3 / 2)
+              var outputIndex = 0
+              for (row in 0 until frameHeight) {
+                  val rowStart = row * yPlane.rowStride
+                  for (column in 0 until frameWidth) {
+                      nv21[outputIndex++] = yBuffer.get(rowStart + column * yPlane.pixelStride)
+                  }
+              }
+
+              val chromaWidth = frameWidth / 2
+              val chromaHeight = frameHeight / 2
+              for (row in 0 until chromaHeight) {
+                  val uRowStart = row * uPlane.rowStride
+                  val vRowStart = row * vPlane.rowStride
+                  for (column in 0 until chromaWidth) {
+                      val u = uBuffer.get(uRowStart + column * uPlane.pixelStride)
+                      val v = vBuffer.get(vRowStart + column * vPlane.pixelStride)
+                      nv21[outputIndex++] = v
+                      nv21[outputIndex++] = u
+                  }
+              }
+
+              val yuv = YuvImage(nv21, ImageFormat.NV21, frameWidth, frameHeight, null)
+              val jpeg = ByteArrayOutputStream()
+              check(yuv.compressToJpeg(Rect(0, 0, frameWidth, frameHeight), 90, jpeg)) {
+                  "Could not convert camera frame to JPEG"
+              }
+              val bytes = jpeg.toByteArray()
+              return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                  ?: error("Could not decode camera frame")
+          }
+          KOTLIN
 
       - name: Assemble debug APK
         working-directory: build-project
