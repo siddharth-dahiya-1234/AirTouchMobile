@@ -60,11 +60,11 @@ jobs:
               "                val analysis = ImageAnalysis.Builder()\\n                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)\\n                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)\\n                    .build()"
           )
           service = service.replace("proxy.toBitmap()", "proxy.toBitmapCompat()")
-          old_move = """        val x = ((1f - nx) * w).toInt().coerceIn(0, w - dp(54)); val y = (ny * h).toInt().coerceIn(0, h - dp(54))
-                  lp.x = x; lp.y = y
-                  try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
-          """
-          new_move = """        val x = ((1f - nx) * w).toInt().coerceIn(0, w - dp(54))
+          import re
+          move_method = """    private fun moveCursor(nx: Float, ny: Float) {
+                  val w = resources.displayMetrics.widthPixels
+                  val h = resources.displayMetrics.heightPixels
+                  val x = ((1f - nx) * w).toInt().coerceIn(0, w - dp(54))
                   val y = (ny * h).toInt().coerceIn(0, h - dp(54))
                   mainHandler.post {
                       val currentWm = overlay ?: return@post
@@ -74,23 +74,36 @@ jobs:
                       currentLp.y = y
                       try { currentWm.updateViewLayout(currentCursor, currentLp) } catch (_: Exception) { }
                   }
-          """
-          if old_move not in service:
+              }
+
+              private fun prepareModelAndCamera"""
+          service, move_count = re.subn(
+              r"    private fun moveCursor\(nx: Float, ny: Float\) \{.*?\n    \}\n\n    private fun prepareModelAndCamera",
+              move_method,
+              service,
+              count=1,
+              flags=re.S
+          )
+          if move_count != 1:
               raise SystemExit("Could not patch moveCursor() safely")
-          service = service.replace(old_move, new_move)
-          old_analyze = """              if (result.landmarks().isNotEmpty() && !paused) processHand(result)
-                      else if (mode == "DRAW") broadcastCursor(0.5f, 0.5f, "DRAW", false, false, false, -1f)
-                  } catch (_: Exception) { } finally { proxy.close() }
-          """
-          new_analyze = """              if (result.landmarks().isNotEmpty() && !paused) {
-                          val now = System.currentTimeMillis()
+
+          analyze_method = """    private fun analyze(proxy: ImageProxy) {
+                  try {
+                      val tracker = landmarker ?: return
+                      var bitmap = proxy.toBitmapCompat()
+                      if (proxy.imageInfo.rotationDegrees != 0) {
+                          val m = Matrix().apply { postRotate(proxy.imageInfo.rotationDegrees.toFloat()) }
+                          bitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+                      }
+                      val result = tracker.detectForVideo(BitmapImageBuilder(bitmap).build(), System.currentTimeMillis())
+                      val now = System.currentTimeMillis()
+                      if (result.landmarks().isNotEmpty() && !paused) {
                           if (now - lastDetectionStatus > 1800L) {
                               broadcastStatus("Hand detected — move your index finger")
                               lastDetectionStatus = now
                           }
                           processHand(result)
                       } else {
-                          val now = System.currentTimeMillis()
                           if (now - lastDetectionStatus > 1800L) {
                               broadcastStatus("No hand detected — show one hand clearly to the camera")
                               lastDetectionStatus = now
@@ -100,18 +113,24 @@ jobs:
                   } catch (e: Exception) {
                       val now = System.currentTimeMillis()
                       if (now - lastFrameErrorStatus > 2500L) {
-                          broadcastStatus("Camera processing error: ${e.javaClass.simpleName}: ${e.message ?: "unknown"}")
+                          broadcastStatus("Camera processing error: " + e.javaClass.simpleName + ": " + (e.message ?: "unknown"))
                           lastFrameErrorStatus = now
                       }
-                  } finally { proxy.close() }
-          """
-          if old_analyze not in service:
-              raise SystemExit("Could not patch analyze() safely")
-          service = service.replace(old_analyze, new_analyze)
-          service = service.replace(
-              "if(overlayAdded) try { overlay?.removeView(cursor) } catch (_:Exception){}; executor.shutdown(); super.onDestroy()",
-              "if(overlayAdded) mainHandler.post { try { overlay?.removeView(cursor) } catch (_:Exception){} }; executor.shutdown(); super.onDestroy()"
+                  } finally {
+                      proxy.close()
+                  }
+              }
+
+              private fun processHand"""
+          service, analyze_count = re.subn(
+              r"    private fun analyze\(proxy: ImageProxy\) \{.*?\n    \}\n\n    private fun processHand",
+              analyze_method,
+              service,
+              count=1,
+              flags=re.S
           )
+          if analyze_count != 1:
+              raise SystemExit("Could not patch analyze() safely")
           service_path.write_text(service)
 
           activity_path = root / "MainActivity.kt"
