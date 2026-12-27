@@ -45,19 +45,19 @@ jobs:
           service_path = root / "HandTrackingService.kt"
           service = service_path.read_text()
 
-          service = service.replace("import android.os.IBinder\\n", "import android.os.IBinder\\nimport android.os.Handler\\nimport android.os.Looper\\n")
-          service = service.replace("import androidx.camera.core.toBitmap\\n", "")
+          service = service.replace("import android.os.IBinder\n", "import android.os.IBinder\nimport android.os.Handler\nimport android.os.Looper\n")
+          service = service.replace("import androidx.camera.core.toBitmap\n", "")
           service = service.replace(
-              "    private val executor = Executors.newSingleThreadExecutor()\\n",
-              "    private val executor = Executors.newSingleThreadExecutor()\\n    private val mainHandler = Handler(Looper.getMainLooper())\\n"
+              "    private val executor = Executors.newSingleThreadExecutor()\n",
+              "    private val executor = Executors.newSingleThreadExecutor()\n    private val mainHandler = Handler(Looper.getMainLooper())\n"
           )
           service = service.replace(
-              "    private var brightnessAnchorY = -1f\\n",
-              "    private var brightnessAnchorY = -1f\\n    private var lastDetectionStatus = 0L\\n    private var lastFrameErrorStatus = 0L\\n"
+              "    private var brightnessAnchorY = -1f\n",
+              "    private var brightnessAnchorY = -1f\n    private var lastDetectionStatus = 0L\n    private var lastFrameErrorStatus = 0L\n"
           )
           service = service.replace(
               "                val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()",
-              "                val analysis = ImageAnalysis.Builder()\\n                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)\\n                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)\\n                    .build()"
+              "                val analysis = ImageAnalysis.Builder()\n                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)\n                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)\n                    .build()"
           )
           service = service.replace("proxy.toBitmap()", "proxy.toBitmapCompat()")
           import re
@@ -134,10 +134,10 @@ jobs:
           service_path.write_text(service)
 
           activity_path = root / "MainActivity.kt"
-          activity = activity_path.read_text().replace("import androidx.camera.core.toBitmap\\n", "")
+          activity = activity_path.read_text().replace("import androidx.camera.core.toBitmap\n", "")
           activity = activity.replace(
               "                val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()",
-              "                val analysis = ImageAnalysis.Builder()\\n                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)\\n                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)\\n                    .build()"
+              "                val analysis = ImageAnalysis.Builder()\n                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)\n                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)\n                    .build()"
           ).replace("proxy.toBitmap()", "proxy.toBitmapCompat()")
           activity_path.write_text(activity)
           PY
