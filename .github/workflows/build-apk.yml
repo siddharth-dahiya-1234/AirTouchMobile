@@ -35,6 +35,8 @@ jobs:
           unzip -t AIR-TOUCH-MOBILE-Android-Dev.zip
           mkdir -p build-project
           unzip -q AIR-TOUCH-MOBILE-Android-Dev.zip -d build-project
+          sed -i 's/name="accessibility_description"/name="airtouch_accessibility_description"/' build-project/app/src/main/res/values/strings.xml
+          sed -i 's/@string\/accessibility_description/@string\/airtouch_accessibility_description/' build-project/app/src/main/res/xml/accessibility_service_config.xml
 
       - name: Assemble debug APK
         working-directory: build-project
