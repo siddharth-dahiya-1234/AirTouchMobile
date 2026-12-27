@@ -136,14 +136,15 @@ jobs:
               "    private var lastFrameErrorStatus = 0L\n",
               "    private var lastFrameErrorStatus = 0L\n    private var smoothedX = -1f\n    private var smoothedY = -1f\n    private var lastCursorStatus = 0L\n    private var wasPinching = false\n"
           )
-          old_gesture_line = """        val pinch = d(4,8); val peace = index && middle && !ring && !pinky && d(8,12) > .15f
-          val open = index && middle && ring && pinky
-          val fourFolded = !index && !middle && !ring && !pinky
-          val thumbExtended = d(4,5) > .095f
-          val fist = fourFolded && !thumbExtended
-          val now = System.currentTimeMillis(); val x = h[8].x(); val y = h[8].y()
-          moveCursor(x,y)
-          """
+          gesture_pattern = re.compile(
+              r"        val pinch = d\(4,8\); val peace = [^\n]*\n"
+              r"        val open = [^\n]*\n"
+              r"        val fourFolded = [^\n]*\n"
+              r"        val thumbExtended = [^\n]*\n"
+              r"        val fist = [^\n]*\n"
+              r"        val now = System.currentTimeMillis\(\); val x = h\[8\]\.x\(\); val y = h\[8\]\.y\(\)\n"
+              r"        moveCursor\(x,y\)\n"
+          )
           new_gesture_line = """        val palmWidth = d(5,17).coerceAtLeast(.001f)
           val pinch = d(4,8) / palmWidth
           val peace = index && middle && !ring && !pinky && d(8,12) / palmWidth > .58f
@@ -158,34 +159,33 @@ jobs:
           smoothedX = x; smoothedY = y
           moveCursor(x,y)
           if (now - lastCursorStatus > 1400L) {
-              broadcastStatus("Index tracking: \${(x * 100).toInt()}%, \${(y * 100).toInt()}%")
+              broadcastStatus("Index tracking: " + (x * 100).toInt() + "%, " + (y * 100).toInt() + "%")
               lastCursorStatus = now
           }
           """
-          if old_gesture_line not in service:
-              raise SystemExit("Could not find original gesture classification block")
-          service = service.replace(old_gesture_line, new_gesture_line)
+          service, gesture_count = gesture_pattern.subn(new_gesture_line, service, count=1)
+          if gesture_count != 1:
+              raise SystemExit("Could not patch gesture classification block: source layout changed")
 
-          old_tap = """        if (pinch < .055f && now-lastAction > 520) {
-              AirTouchAccessibilityService.instance?.tap((1f-x)*screenW, y*screenH); lastAction=now; broadcastStatus("Tap")
-          } else if (peace && now-lastAction > 700) {"""
+          tap_pattern = re.compile(
+              r'        if \(pinch < \.055f && now-lastAction > 520\) \{\n'
+              r'.*?\n'
+              r'        \} else if \(peace && now-lastAction > 700\) \{',
+              re.S
+          )
           new_tap = """        val pinchingNow = pinch < .36f
           if (pinchingNow && !wasPinching && now-lastAction > 400L) {
               AirTouchAccessibilityService.instance?.tap((1f-x)*screenW, y*screenH)
               lastAction=now
               broadcastStatus("Tap")
           } else if (!pinchingNow && peace && now-lastAction > 500L) {"""
-          if old_tap not in service:
-              raise SystemExit("Could not find original tap/scroll block")
-          service = service.replace(old_tap, new_tap)
+          service, tap_count = tap_pattern.subn(new_tap, service, count=1)
+          if tap_count != 1:
+              raise SystemExit("Could not patch tap/scroll block: source layout changed")
+
           service = service.replace(
               "        val mediaPinch = d(4,12) < .055f && index && !middle",
               "        wasPinching = pinchingNow\n        val mediaPinch = d(4,12) / palmWidth < .46f && index && !middle"
-          )
-          service = service.replace(
-              "        } else {\n                val now = System.currentTimeMillis()\n                if (now - lastDetectionStatus > 1800L) {",
-              "        } else {\n                wasPinching = false\n                val now = System.currentTimeMillis()\n                if (now - lastDetectionStatus > 1800L) {",
-              1
           )
           service = service.replace("h[4].y() < h[3].y() - .08f", "h[4].y() < h[3].y() - .055f")
           service = service.replace("h[4].y() > h[3].y() + .08f", "h[4].y() > h[3].y() + .055f")
