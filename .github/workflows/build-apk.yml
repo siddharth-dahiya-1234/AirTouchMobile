@@ -29,7 +29,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Reassemble Android source archive
+      - name: Reassemble and patch Android source archive
         run: |
           cat source-archive-parts/part-*.b64 | tr -d '\n' | base64 -d > AIR-TOUCH-MOBILE-Android-Dev.zip
           unzip -t AIR-TOUCH-MOBILE-Android-Dev.zip
@@ -38,72 +38,125 @@ jobs:
           sed -i 's/name="accessibility_description"/name="airtouch_accessibility_description"/' build-project/app/src/main/res/values/strings.xml
           sed -i 's/@string\/accessibility_description/@string\/airtouch_accessibility_description/' build-project/app/src/main/res/xml/accessibility_service_config.xml
           sed -i "s/user's hand gestures/hand gestures/" build-project/app/src/main/res/values/strings.xml
-          sed -i '/import androidx.camera.core.toBitmap/d' build-project/app/src/main/java/com/airtouch/mobile/HandTrackingService.kt
-          sed -i '/import androidx.camera.core.toBitmap/d' build-project/app/src/main/java/com/airtouch/mobile/MainActivity.kt
-          sed -i 's/proxy.toBitmap()/proxy.toBitmapCompat()/g' build-project/app/src/main/java/com/airtouch/mobile/HandTrackingService.kt
-          sed -i 's/proxy.toBitmap()/proxy.toBitmapCompat()/g' build-project/app/src/main/java/com/airtouch/mobile/MainActivity.kt
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("build-project/app/src/main/java/com/airtouch/mobile")
+          service_path = root / "HandTrackingService.kt"
+          service = service_path.read_text()
+
+          service = service.replace("import android.os.IBinder\\n", "import android.os.IBinder\\nimport android.os.Handler\\nimport android.os.Looper\\n")
+          service = service.replace("import androidx.camera.core.toBitmap\\n", "")
+          service = service.replace(
+              "    private val executor = Executors.newSingleThreadExecutor()\\n",
+              "    private val executor = Executors.newSingleThreadExecutor()\\n    private val mainHandler = Handler(Looper.getMainLooper())\\n"
+          )
+          service = service.replace(
+              "    private var brightnessAnchorY = -1f\\n",
+              "    private var brightnessAnchorY = -1f\\n    private var lastDetectionStatus = 0L\\n    private var lastFrameErrorStatus = 0L\\n"
+          )
+          service = service.replace(
+              "                val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()",
+              "                val analysis = ImageAnalysis.Builder()\\n                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)\\n                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)\\n                    .build()"
+          )
+          service = service.replace("proxy.toBitmap()", "proxy.toBitmapCompat()")
+          old_move = """        val x = ((1f - nx) * w).toInt().coerceIn(0, w - dp(54)); val y = (ny * h).toInt().coerceIn(0, h - dp(54))
+                  lp.x = x; lp.y = y
+                  try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+          """
+          new_move = """        val x = ((1f - nx) * w).toInt().coerceIn(0, w - dp(54))
+                  val y = (ny * h).toInt().coerceIn(0, h - dp(54))
+                  mainHandler.post {
+                      val currentWm = overlay ?: return@post
+                      val currentCursor = cursor ?: return@post
+                      val currentLp = currentCursor.layoutParams as? WindowManager.LayoutParams ?: return@post
+                      currentLp.x = x
+                      currentLp.y = y
+                      try { currentWm.updateViewLayout(currentCursor, currentLp) } catch (_: Exception) { }
+                  }
+          """
+          if old_move not in service:
+              raise SystemExit("Could not patch moveCursor() safely")
+          service = service.replace(old_move, new_move)
+          old_analyze = """              if (result.landmarks().isNotEmpty() && !paused) processHand(result)
+                      else if (mode == "DRAW") broadcastCursor(0.5f, 0.5f, "DRAW", false, false, false, -1f)
+                  } catch (_: Exception) { } finally { proxy.close() }
+          """
+          new_analyze = """              if (result.landmarks().isNotEmpty() && !paused) {
+                          val now = System.currentTimeMillis()
+                          if (now - lastDetectionStatus > 1800L) {
+                              broadcastStatus("Hand detected — move your index finger")
+                              lastDetectionStatus = now
+                          }
+                          processHand(result)
+                      } else {
+                          val now = System.currentTimeMillis()
+                          if (now - lastDetectionStatus > 1800L) {
+                              broadcastStatus("No hand detected — show one hand clearly to the camera")
+                              lastDetectionStatus = now
+                          }
+                          if (mode == "DRAW") broadcastCursor(0.5f, 0.5f, "DRAW", false, false, false, -1f)
+                      }
+                  } catch (e: Exception) {
+                      val now = System.currentTimeMillis()
+                      if (now - lastFrameErrorStatus > 2500L) {
+                          broadcastStatus("Camera processing error: ${e.javaClass.simpleName}: ${e.message ?: "unknown"}")
+                          lastFrameErrorStatus = now
+                      }
+                  } finally { proxy.close() }
+          """
+          if old_analyze not in service:
+              raise SystemExit("Could not patch analyze() safely")
+          service = service.replace(old_analyze, new_analyze)
+          service = service.replace(
+              "if(overlayAdded) try { overlay?.removeView(cursor) } catch (_:Exception){}; executor.shutdown(); super.onDestroy()",
+              "if(overlayAdded) mainHandler.post { try { overlay?.removeView(cursor) } catch (_:Exception){} }; executor.shutdown(); super.onDestroy()"
+          )
+          service_path.write_text(service)
+
+          activity_path = root / "MainActivity.kt"
+          activity = activity_path.read_text().replace("import androidx.camera.core.toBitmap\\n", "")
+          activity = activity.replace(
+              "                val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()",
+              "                val analysis = ImageAnalysis.Builder()\\n                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)\\n                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)\\n                    .build()"
+          ).replace("proxy.toBitmap()", "proxy.toBitmapCompat()")
+          activity_path.write_text(activity)
+          PY
+
           cat > build-project/app/src/main/java/com/airtouch/mobile/ImageProxyBitmap.kt <<'KOTLIN'
           package com.airtouch.mobile
 
           import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import android.graphics.ImageFormat
-          import android.graphics.Rect
-          import android.graphics.YuvImage
+          import android.graphics.Color
+          import android.graphics.PixelFormat
           import androidx.camera.core.ImageProxy
-          import java.io.ByteArrayOutputStream
 
-          /**
-           * Converts CameraX YUV_420_888 frames to a Bitmap without relying on
-           * ImageProxy.toBitmap(), which is not present in every CameraX artifact.
-           */
+          /** Convert CameraX RGBA_8888 ImageAnalysis frames to an ARGB bitmap. */
           fun ImageProxy.toBitmapCompat(): Bitmap {
-              require(format == ImageFormat.YUV_420_888) { "Expected YUV_420_888 camera frame" }
-              val frameWidth = width
-              val frameHeight = height
-              val yPlane = planes[0]
-              val uPlane = planes[1]
-              val vPlane = planes[2]
-              val yBuffer = yPlane.buffer.duplicate()
-              val uBuffer = uPlane.buffer.duplicate()
-              val vBuffer = vPlane.buffer.duplicate()
-              yBuffer.rewind()
-              uBuffer.rewind()
-              vBuffer.rewind()
-
-              val nv21 = ByteArray(frameWidth * frameHeight * 3 / 2)
-              var outputIndex = 0
-              for (row in 0 until frameHeight) {
-                  val rowStart = row * yPlane.rowStride
-                  for (column in 0 until frameWidth) {
-                      nv21[outputIndex++] = yBuffer.get(rowStart + column * yPlane.pixelStride)
+              require(format == PixelFormat.RGBA_8888) { "Expected RGBA_8888 camera frame, got $format" }
+              val plane = planes.firstOrNull() ?: error("Camera frame has no image plane")
+              val buffer = plane.buffer.duplicate()
+              val base = buffer.position()
+              val rowStride = plane.rowStride
+              val pixelStride = plane.pixelStride
+              require(pixelStride >= 4) { "Unexpected RGBA pixel stride: $pixelStride" }
+              val pixels = IntArray(width * height)
+              for (row in 0 until height) {
+                  val rowOffset = base + row * rowStride
+                  for (column in 0 until width) {
+                      val offset = rowOffset + column * pixelStride
+                      val r = buffer.get(offset).toInt() and 0xff
+                      val g = buffer.get(offset + 1).toInt() and 0xff
+                      val b = buffer.get(offset + 2).toInt() and 0xff
+                      val a = buffer.get(offset + 3).toInt() and 0xff
+                      pixels[row * width + column] = Color.argb(a, r, g, b)
                   }
               }
-
-              val chromaWidth = frameWidth / 2
-              val chromaHeight = frameHeight / 2
-              for (row in 0 until chromaHeight) {
-                  val uRowStart = row * uPlane.rowStride
-                  val vRowStart = row * vPlane.rowStride
-                  for (column in 0 until chromaWidth) {
-                      val u = uBuffer.get(uRowStart + column * uPlane.pixelStride)
-                      val v = vBuffer.get(vRowStart + column * vPlane.pixelStride)
-                      nv21[outputIndex++] = v
-                      nv21[outputIndex++] = u
-                  }
+              return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                  setPixels(pixels, 0, width, 0, 0, width, height)
               }
-
-              val yuv = YuvImage(nv21, ImageFormat.NV21, frameWidth, frameHeight, null)
-              val jpeg = ByteArrayOutputStream()
-              check(yuv.compressToJpeg(Rect(0, 0, frameWidth, frameHeight), 90, jpeg)) {
-                  "Could not convert camera frame to JPEG"
-              }
-              val bytes = jpeg.toByteArray()
-              return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                  ?: error("Could not decode camera frame")
           }
           KOTLIN
-
       - name: Assemble debug APK
         working-directory: build-project
         run: gradle --no-daemon --stacktrace assembleDebug
